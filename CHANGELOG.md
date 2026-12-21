@@ -16,6 +16,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **The token no longer appears in error messages.** A network failure's
+  message, and an error built from Bitbucket's response body, carried
+  whatever the server or a proxy echoed; fancy-git's generic redaction caught
+  `Bearer <token>` but not the bare token, and cut a token holding a newline in
+  half, leaving the rest in the message. The exact token is now scrubbed
+  (`[REDACTED]`) from both, from the network error's cause as well as its
+  message, and from a body before the 500-character cut so no prefix of it
+  survives. A token holding whitespace, a control character or a non-ASCII
+  character is refused with `invalid_argument` before anything is sent.
+  `undefined` and `""` still send an anonymous request.
+
+  **What you must do:** upgrade. If your logs may hold such errors, rotate the
+  token. A token with a trailing newline is now an error rather than a leak:
+  trim it.
+- **The token is never sent to another origin on a redirect.** Requests used
+  `fetch`'s default `redirect: "follow"`. Global `fetch` strips
+  `Authorization` on a cross-origin hop, but a `fetch` passed in through the
+  `fetch` option is not bound to. Every request now uses `redirect: "manual"`,
+  and the adapter follows a redirect itself only for a GET to the same origin
+  (scheme, host and port) as the base URL, at most 5 times. Any other
+  redirect, and any redirect of a write, is a `GitError` with code `unknown`.
+
+  **What you must do:** upgrade. If you pass your own `fetch` and a token may
+  have been exposed this way, rotate it.
+- **An owner, repository name, ref or review number can no longer change
+  which API endpoint a request reaches.** `encodeURIComponent("..")` is still
+  `..`, and the review number was interpolated unencoded. Every operation now
+  refuses, with `invalid_argument` and before anything is sent, an owner or
+  name that is empty, `.`, `..`, or holds a slash, backslash, whitespace or
+  control character; a ref (`base`, `head`, `revision`) that is empty, holds
+  whitespace or a control character, or has a `.` or `..` component; and a
+  review number that is not a non-negative integer. A workspace UUID (`{…}`)
+  and a ref with a slash are still accepted.
+
+  **What you must do:** upgrade. Valid calls are unaffected; if you pass input
+  from users, catch `invalid_argument` as you would a 404.
 - Patch the Vite development dependency tree for GHSA-p4f5-76q4-ffq7; dev-server only; the published package is unchanged.
 
 ## 0.3.0 — 2026-11-19
