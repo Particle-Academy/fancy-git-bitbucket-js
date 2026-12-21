@@ -16,6 +16,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- **`listReviews()`'s `limit` can no longer add query parameters.** It was
+  written into the query string unencoded, so a `limit` taken from user input
+  such as `"30&state=MERGED"` changed what was asked for. `limit` must now be a
+  positive integer, or `invalid_argument` is thrown before anything is sent,
+  and it is clamped to Bitbucket's documented page length of 10 to 100 (a
+  smaller one was already served as 10 by Bitbucket). Leaving it out still
+  sends 30.
+
+  **What you must do:** upgrade. If you pass `limit` from user input, parse it
+  to a number first; a number outside 10 to 100 is clamped, not refused.
 - **The token no longer appears in error messages.** A network failure's
   message, and an error built from Bitbucket's response body, carried
   whatever the server or a proxy echoed; fancy-git's generic redaction caught

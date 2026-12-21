@@ -55,6 +55,23 @@ function failureReason(error: unknown): string {
   return parts.length > 0 ? parts.join(": ") : typeof e?.name === "string" ? e.name : String(error);
 }
 
+/** Bitbucket's documented page length: "Globally, the minimum length is 10 and the maximum is 100." */
+const MIN_PAGELEN = 10;
+const MAX_PAGELEN = 100;
+
+/**
+ * The `pagelen` for a list call: 30 when not given, otherwise a positive
+ * integer clamped to Bitbucket's 10..100. Anything else is refused: it was
+ * written into the query string raw, so `"30&state=MERGED"` added parameters.
+ */
+function pageLength(limit: unknown): number {
+  if (limit === undefined || limit === null) return 30;
+  if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1) {
+    throw new GitError("invalid_argument", "Refusing a page size (limit) that is not a positive integer. Nothing was sent.");
+  }
+  return Math.min(MAX_PAGELEN, Math.max(MIN_PAGELEN, limit));
+}
+
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 5;
 
@@ -104,7 +121,8 @@ export class BitbucketProvider implements GitProvider {
   async listReviews(ref: ProviderRepositoryRef, query: ReviewQuery = {}): Promise<Page<Review>> {
     const state = query.state === "merged" ? "MERGED" : query.state === "closed" ? "DECLINED" : "OPEN";
     const page = query.cursor ?? "1";
-    const data = await this.request(`/repositories/${this.key(ref)}/pullrequests?state=${state}&page=${encodeURIComponent(page)}&pagelen=${query.limit ?? 30}`);
+    const pagelen = pageLength(query.limit);
+    const data = await this.request(`/repositories/${this.key(ref)}/pullrequests?state=${state}&page=${encodeURIComponent(page)}&pagelen=${encodeURIComponent(String(pagelen))}`);
     return { items: data.values.map((item: any) => this.mapReview(item)), ...(data.next ? { nextCursor: new URL(data.next).searchParams.get("page") ?? undefined } : {}), total: data.size };
   }
 
