@@ -5,7 +5,12 @@ import type { CheckSummary, Comparison, CreateReviewInput, GitProvider, GitRemot
 export interface BitbucketProviderOptions {
   token?: string | (() => string | Promise<string>);
   fetch?: typeof globalThis.fetch;
+  /** `https://api.bitbucket.org/2.0` by default. Must be https. */
   baseUrl?: string;
+}
+
+function invalid(message: string): GitError {
+  return new GitError("invalid_argument", message);
 }
 
 /** Trailing slashes stripped by scanning: `replace(/\/+$/, "")` is quadratic on a long run of slashes not at the end. */
@@ -55,22 +60,25 @@ function failureReason(error: unknown): string {
   return parts.length > 0 ? parts.join(": ") : typeof e?.name === "string" ? e.name : String(error);
 }
 
-/** Bitbucket's documented page length: "Globally, the minimum length is 10 and the maximum is 100." */
-const MIN_PAGELEN = 10;
-const MAX_PAGELEN = 100;
+const DEFAULT_PAGE_LENGTH = 30;
+/** Bitbucket documents 10 as the least `pagelen` and 100 as the most, over all its lists. */
+const MIN_PAGE_LENGTH = 10;
+/** The pull request list takes less than the general 100: it answers 400 "Invalid pagelen" above 50. */
+const MAX_PAGE_LENGTH = 50;
 
 /**
- * The `pagelen` for a list call: 30 when not given, otherwise a positive
- * integer clamped to Bitbucket's 10..100. Anything else is refused: it was
- * written into the query string raw, so `"30&state=MERGED"` added parameters.
+ * The `pagelen` for a pull request list, held to what Bitbucket accepts.
+ * A whole number written as a string counts as a number, because a limit often
+ * comes from a query string; anything else that is not a number is the default.
  */
 function pageLength(limit: unknown): number {
-  if (limit === undefined || limit === null) return 30;
-  if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1) {
-    throw new GitError("invalid_argument", "Refusing a page size (limit) that is not a positive integer. Nothing was sent.");
-  }
-  return Math.min(MAX_PAGELEN, Math.max(MIN_PAGELEN, limit));
+  const value = typeof limit === "string" && /^-?[0-9]+$/.test(limit) ? Number(limit) : limit;
+  if (typeof value !== "number" || Number.isNaN(value)) return DEFAULT_PAGE_LENGTH;
+  return Math.trunc(Math.max(MIN_PAGE_LENGTH, Math.min(MAX_PAGE_LENGTH, value)));
 }
+
+/** Every state of a pull request. Bitbucket lists only OPEN ones when it is given none. */
+const ALL_STATES = ["OPEN", "MERGED", "DECLINED", "SUPERSEDED"];
 
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 5;
@@ -103,8 +111,59 @@ export class BitbucketProvider implements GitProvider {
   private readonly baseUrl: string;
   private readonly fetcher: typeof globalThis.fetch;
   constructor(private readonly options: BitbucketProviderOptions = {}) {
-    this.baseUrl = trimTrailingSlashes(options.baseUrl ?? "https://api.bitbucket.org/2.0");
+    this.baseUrl = BitbucketProvider.normalizeBaseUrl(options.baseUrl ?? "https://api.bitbucket.org/2.0");
     this.fetcher = options.fetch ?? globalThis.fetch;
+  }
+
+  /**
+   * Validate a base URL and return its canonical form: https, a lower-case
+   * host, an optional port and path, and no trailing slash.
+   *
+   * The URL is deliberately NOT echoed in the error, because a rejected URL may
+   * be one carrying a password.
+   */
+  static normalizeBaseUrl(url: string): string {
+    // Control characters, whitespace and backslashes first: parsers disagree
+    // about all three, and a URL two parsers read differently is how a request
+    // reaches a host other than the one that was checked.
+    if (typeof url !== "string" || url === "" || /[\x00-\x20\x7F\\]/.test(url)) {
+      throw invalid("The Bitbucket base URL is empty or contains whitespace, control characters or a backslash.");
+    }
+
+    const separator = url.indexOf("://");
+    if (separator < 1) {
+      throw invalid("The Bitbucket base URL must be an absolute https URL, such as https://api.bitbucket.org/2.0.");
+    }
+    if (url.slice(0, separator).toLowerCase() !== "https") {
+      throw invalid("The Bitbucket base URL must use https. Over plain http the access token is readable by anything on the network path.");
+    }
+    if (url.includes("?") || url.includes("#")) {
+      throw invalid("The Bitbucket base URL must not contain a query string or fragment.");
+    }
+
+    const rest = url.slice(separator + 3);
+    const slash = rest.indexOf("/");
+    const authority = (slash === -1 ? rest : rest.slice(0, slash)).toLowerCase();
+    if (authority.includes("@")) {
+      throw invalid("The Bitbucket base URL must not contain credentials. Pass the token as the token option.");
+    }
+
+    const match = /^(\[[^\]]*\]|[^:]*)(?::([0-9]{1,5}))?$/.exec(authority);
+    const host = match?.[1] ?? "";
+    const port = match?.[2] === undefined ? undefined : Number(match[2]);
+    const isHostname = /^[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?)*$/.test(host);
+    const isIpv6 = /^\[[0-9a-f:.]+\]$/.test(host) && URL.canParse(`https://${host}`);
+    if ((!isHostname && !isIpv6) || (port !== undefined && (port < 1 || port > 65535))) {
+      throw invalid("The Bitbucket base URL does not have a valid host name and port.");
+    }
+
+    // Plain segments only: no percent-encoding, no empty or dot segments.
+    const path = trimTrailingSlashes(slash === -1 ? "" : rest.slice(slash + 1));
+    if (path !== "" && path.split("/").some((part) => !/^[A-Za-z0-9._~-]+$/.test(part) || /^\.+$/.test(part))) {
+      throw invalid("The Bitbucket base URL path may only be made of plain segments, such as /2.0.");
+    }
+
+    return `https://${authority}${path === "" ? "" : `/${path}`}`;
   }
 
   identify(remote: GitRemote): ProviderRepositoryRef | null {
@@ -119,10 +178,9 @@ export class BitbucketProvider implements GitProvider {
   }
 
   async listReviews(ref: ProviderRepositoryRef, query: ReviewQuery = {}): Promise<Page<Review>> {
-    const state = query.state === "merged" ? "MERGED" : query.state === "closed" ? "DECLINED" : "OPEN";
+    const states = !query.state ? ALL_STATES : query.state === "merged" ? ["MERGED"] : query.state === "closed" ? ["DECLINED"] : ["OPEN"];
     const page = query.cursor ?? "1";
-    const pagelen = pageLength(query.limit);
-    const data = await this.request(`/repositories/${this.key(ref)}/pullrequests?state=${state}&page=${encodeURIComponent(page)}&pagelen=${encodeURIComponent(String(pagelen))}`);
+    const data = await this.request(`/repositories/${this.key(ref)}/pullrequests?${states.map((state) => `state=${state}`).join("&")}&page=${encodeURIComponent(page)}&pagelen=${pageLength(query.limit)}`);
     return { items: data.values.map((item: any) => this.mapReview(item)), ...(data.next ? { nextCursor: new URL(data.next).searchParams.get("page") ?? undefined } : {}), total: data.size };
   }
 

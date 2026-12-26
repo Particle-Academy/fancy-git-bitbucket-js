@@ -211,21 +211,12 @@ describe("owner, name and refs cannot move the request", () => {
     }
   });
 
-  it("refuses a review page size that is not a positive integer, before anything is sent", async () => {
-    for (const limit of ["30&state=MERGED", "10/../..", 0, -5, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+  it("never lets a review page size add to the query", async () => {
+    // Held to a number, not refused: adapter-rules.test.ts has the whole table.
+    for (const limit of ["30&state=MERGED", "10/../.."]) {
       const { fetch, sent } = routed({});
-      const error = await caught(() => provider(fetch).listReviews(REF, { limit: limit as unknown as number }));
-      expect(error.code).toBe("invalid_argument");
-      expect(sent).toHaveLength(0);
-    }
-  });
-
-  it("clamps a review page size to Bitbucket's documented 10..100", async () => {
-    for (const [limit, pagelen] of [[1, "10"], [10, "10"], [30, "30"], [100, "100"], [5000, "100"], [undefined, "30"]] as const) {
-      const { fetch, sent } = routed({});
-      await caught(() => provider(fetch).listReviews(REF, limit === undefined ? {} : { limit }));
-      expect(new URL(sent[0]!.url).searchParams.get("pagelen")).toBe(pagelen);
-      expect(new URL(sent[0]!.url).searchParams.get("state")).toBe("OPEN");
+      await caught(() => provider(fetch).listReviews(REF, { state: "open", limit: limit as unknown as number }));
+      expect(new URL(sent[0]!.url).search).toBe("?state=OPEN&page=1&pagelen=30");
     }
   });
 

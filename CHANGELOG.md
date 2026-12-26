@@ -14,6 +14,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **A base URL must use https.** The `baseUrl` option accepted a
+  plain `http` base URL and sent the access token over it unencrypted, readable by
+  anything on the network path. It is now refused with `invalid_argument` before
+  anything is sent, as the GitLab adapter already does. So is a base URL that is
+  empty or relative, has credentials, a query, a fragment, whitespace, a control
+  character or a backslash, or whose path is not made of plain segments. The
+  message never repeats the URL, which may hold a password.
+
+  **What you must do:** upgrade. If you pass an `http` base URL, change it to
+  `https` and replace the token, because it has been sent in the clear. If your base
+  URL carries a user name or password, take it out. The default needs
+  no change.
+
+### Changed
+
+- **BREAKING: `listReviews` with no `state` returns reviews in every state.** It
+  returned only the open ones, while the contract and the GitHub adapter mean "all"
+  by leaving it out. `open` and `draft` still return the open ones.
+
+  **What you must do:** pass `state: "open"` to keep the old list.
+- **`limit` is held to 10 to 50 in `listReviews`.** It was held to 10
+  to 100, and refused when it was not a positive integer.
+  Atlassian documents 10 to 100 for its lists in general and says an individual
+  list may differ; the pull request list answers 400 `Invalid pagelen` above 50. A
+  `limit` that is not a number is the default, 30, and a
+  number below 10 is 10; neither throws `invalid_argument` any more.
+
+  **What you must do:** nothing, unless you ask for more than 50 at a time: follow
+  `nextCursor` for the rest.
+
 ## [0.3.2] - 2026-12-23
 
 ### Fixed
