@@ -193,7 +193,7 @@ export class BitbucketProvider implements GitProvider {
   }
 
   async createReview(ref: ProviderRepositoryRef, input: CreateReviewInput): Promise<Review> {
-    const data = await this.request(`/repositories/${this.key(ref)}/pullrequests`, { method: "POST", body: JSON.stringify({ title: input.title, description: input.body, source: { branch: { name: input.sourceBranch } }, destination: { branch: { name: input.targetBranch } } }) });
+    const data = await this.request(`/repositories/${this.key(ref)}/pullrequests`, { method: "POST", body: JSON.stringify({ title: input.title, description: input.body, source: { branch: { name: input.sourceBranch } }, destination: { branch: { name: input.targetBranch } }, ...(input.draft === true ? { draft: true } : {}) }) });
     return this.mapReview(data);
   }
 
@@ -223,7 +223,7 @@ export class BitbucketProvider implements GitProvider {
     return `${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.name)}`;
   }
   private mapReview(item: any): Review {
-    return { id: item.id.toString(), number: item.id, title: item.title, state: item.state === "MERGED" ? "merged" : item.state === "OPEN" ? "open" : "closed", webUrl: item.links.html.href, sourceBranch: item.source.branch.name, targetBranch: item.destination.branch.name, author: item.author?.display_name ?? "unknown" };
+    return { id: item.id.toString(), number: item.id, title: item.title, state: item.state === "MERGED" ? "merged" : item.state === "OPEN" ? (item.draft === true ? "draft" : "open") : "closed", webUrl: item.links.html.href, sourceBranch: item.source.branch.name, targetBranch: item.destination.branch.name, author: item.author?.display_name ?? "unknown" };
   }
   /**
    * One request. A GET that answers 5xx is retried, at most GET_RETRIES times;

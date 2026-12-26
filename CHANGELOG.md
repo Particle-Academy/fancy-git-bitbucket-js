@@ -46,6 +46,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   **What you must do:** nothing, unless you ask for more than 50 at a time: follow
   `nextCursor` for the rest.
 
+### Fixed
+
+- **A draft is a draft.** `createReview` ignored `draft`, so the pull request opened
+  ready to merge; it now sends Bitbucket's `draft` field when `draft` is true. An open
+  pull request Bitbucket marks as a draft now has the state `draft`, where it read
+  as `open`. `state: "open"` still lists both, as in the GitHub adapter.
+
+  **What you must do:** if you compare a returned state with `open`, also accept
+  `draft` where you want drafts included.
+
 ## [0.3.2] - 2026-12-23
 
 ### Fixed

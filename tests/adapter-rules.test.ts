@@ -114,3 +114,43 @@ describe("the review list", () => {
     expect(await sentQuery({ state: "open", limit: limit as number })).toBe(`state=OPEN&page=1&pagelen=${pagelen}`);
   });
 });
+
+describe("a draft pull request", () => {
+  const PR = { id: 1, title: "T", state: "OPEN", links: { html: { href: "x" } }, source: { branch: { name: "f" } }, destination: { branch: { name: "main" } } };
+  const INPUT = { title: "T", sourceBranch: "f", targetBranch: "main" };
+
+  function answering(pull: Record<string, unknown>) {
+    const bodies: any[] = [];
+    const fetch = (async (_: string | URL | Request, init?: RequestInit) => {
+      if (init?.body) bodies.push(JSON.parse(String(init.body)));
+      return Response.json(pull);
+    }) as typeof globalThis.fetch;
+    return { provider: new BitbucketProvider({ fetch }), bodies };
+  }
+
+  it("is opened as one when draft is true", async () => {
+    const { provider, bodies } = answering({ ...PR, draft: true });
+    expect((await provider.createReview(REF, { ...INPUT, draft: true })).state).toBe("draft");
+    expect(bodies).toEqual([{ title: "T", source: { branch: { name: "f" } }, destination: { branch: { name: "main" } }, draft: true }]);
+  });
+
+  it.each([undefined, false, null, "false"])("draft %s sends no draft field", async (draft) => {
+    const { provider, bodies } = answering(PR);
+    expect((await provider.createReview(REF, { ...INPUT, draft: draft as boolean })).state).toBe("open");
+    expect(bodies[0]).not.toHaveProperty("draft");
+  });
+
+  it.each([
+    ["OPEN", true, "draft"],
+    ["OPEN", false, "open"],
+    ["OPEN", undefined, "open"],
+    ["OPEN", "true", "open"],
+    ["MERGED", true, "merged"],
+    ["DECLINED", true, "closed"],
+    ["SUPERSEDED", true, "closed"],
+  ])("%s with draft %s reads as %s", async (state, draft, expected) => {
+    const pull = { ...PR, state, draft };
+    expect((await answering(pull).provider.getReview(REF, 1)).state).toBe(expected);
+    expect((await answering({ values: [pull] }).provider.listReviews(REF)).items[0]!.state).toBe(expected);
+  });
+});
